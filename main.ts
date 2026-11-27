@@ -1,9 +1,13 @@
 // Momentum chaser for agent-fun/replay/v2 (pump.fun bonding curves).
 // Fresh strategy written for the Pump.fun Bot Sprint bounty: ride coins that
 // already show real buying momentum in their first slots, size the stake to
-// the strength of that momentum, and leave in stages — half at +25%, the rest
-// at +60% or on a trailing stop — while a hard -15% stop, a 15-slot cap, a
+// the strength of that momentum, and leave in stages — half at +20%, the rest
+// at +50% or on a trailing stop — while a hard -10% stop, a 10-slot cap, a
 // creator-sell alarm and a flow-collapse exit cut every loser short.
+// The entry bar is deliberately strict (run-up +5%..+40%, >= 0.4 SOL of buys
+// in 6 slots from >= 6 distinct buyers): on the dev window the loose bar
+// traded 173 coins for -0.22 SOL, the strict bar 53 coins for -0.03 SOL —
+// most early launches bleed, so the filter, not the exits, is the edge.
 // Pure function of the batches it is fed: no clock, no randomness, no I/O.
 // The hello carries the capital, caps and seed; each batch carries the slot,
 // its events, marks and fills; onBatch answers with the orders for that slot.
@@ -19,25 +23,30 @@ const CASH_RESERVE = 500_000_000n; // 0.5 SOL kept free at all times
 const SLIPPAGE_BPS = 500;
 
 // ---- entry filter ------------------------------------------------------
+// Run-up is a price RATIO in bps: 10_000 = flat vs create, 11_500 = +15%,
+// 16_000 = +60%. (Batches are sparse — most slots carry no events — so all
+// windows below are in slots, the clock the harness itself uses for latency,
+// marks and fills; a hot coin's create and first trades cluster in nearby
+// slots, which is what keeps these windows reachable.)
 const ENTRY_AGE_MAX = 8; // slots since CreateEvent
 const MIN_TRADES = 5;
-const RUNUP_MIN_BPS = -500; // -5% vs create price
-const RUNUP_MAX_BPS = 6_000; // +60% vs create price
+const RUNUP_MIN_BPS = 10_500; // +5% vs create price
+const RUNUP_MAX_BPS = 14_000; // +40% vs create price
 const FLOW_WINDOW = 6; // slots of recent flow
-const MIN_BUY_FLOW = 250_000_000n; // 0.25 SOL of buys inside the window
-const MIN_BUYERS = 4; // distinct non-creator buyers inside the window
+const MIN_BUY_FLOW = 400_000_000n; // 0.4 SOL of buys inside the window
+const MIN_BUYERS = 6; // distinct non-creator buyers inside the window
 const MAX_DEV_BUY = 3_000_000_000n; // 3 SOL: creator may not have bought more
 const REAL_SOL_MIN = 200_000_000n; // 0.2 SOL of real reserves
 const REAL_SOL_MAX = 40_000_000_000n; // 40 SOL
 const BUYS_PER_BATCH = 2; // pace entries so one hot slot cannot eat the book
 
 // ---- exits -------------------------------------------------------------
-const TP1_BPS = 12_500; // +25%: sell half
-const TP2_BPS = 16_000; // +60%: sell the rest
+const TP1_BPS = 12_000; // +20%: sell half
+const TP2_BPS = 15_000; // +50%: sell the rest
 const TRAIL_ARM_BPS = 12_000; // trailing stop arms once the peak hits +20%
 const TRAIL_DROP_BPS = 1_200; // ...and fires after a 12-point retrace from the peak
-const STOP_BPS = 8_500; // -15%: hard stop, sell all
-const MAX_HOLD = 15; // slots from the buy fill
+const STOP_BPS = 9_000; // -10%: hard stop, sell all
+const MAX_HOLD = 10; // slots from the buy fill
 const FLOW_EXIT_NET = -400_000_000n; // -0.4 SOL net flow while underwater: leave
 
 const FEE_BPS = 125n; // protocol 95 + creator 30, charged on the sell side
@@ -176,11 +185,11 @@ function decideExits(state: BotState, batch: Batch): OrderInput[] {
 
     let sell: bigint | null = null;
     if (c.devSold) sell = pos.token_amount; // creator sold after we bought: out now
-    else if (ratio <= STOP_BPS) sell = pos.token_amount; // hard stop -15%
-    else if (age >= MAX_HOLD) sell = pos.token_amount; // never hold past 15 slots
-    else if (ratio >= TP2_BPS) sell = pos.token_amount; // +60%: take the rest
+    else if (ratio <= STOP_BPS) sell = pos.token_amount; // hard stop -10%
+    else if (age >= MAX_HOLD) sell = pos.token_amount; // never hold past 10 slots
+    else if (ratio >= TP2_BPS) sell = pos.token_amount; // +50%: take the rest
     else if (ratio >= TP1_BPS && !c.tp1Taken) {
-      sell = pos.token_amount / 2n; // +25%: bank half, let half run
+      sell = pos.token_amount / 2n; // +20%: bank half, let half run
       c.tp1Taken = true;
     } else if (c.peakBps >= TRAIL_ARM_BPS && ratio <= c.peakBps - TRAIL_DROP_BPS) {
       sell = pos.token_amount; // trailed off the peak
@@ -231,8 +240,8 @@ function decideEntries(state: BotState, batch: Batch): OrderInput[] {
     const flow = windowFlow(c, batch.slot);
     if (flow.buyFlow < MIN_BUY_FLOW || flow.buyers < MIN_BUYERS) continue;
     let stake = STAKE_BASE;
-    if (runup >= 1_500 && flow.buyers >= 8) stake = STAKE_HOT;
-    else if (runup >= 500 || flow.buyers >= 6) stake = STAKE_STRONG;
+    if (runup >= 11_500 && flow.buyers >= 8) stake = STAKE_HOT;
+    else if (runup >= 10_500 || flow.buyers >= 6) stake = STAKE_STRONG;
     candidates.push({ mint: c.mint, stake, buyFlow: flow.buyFlow });
   }
 
